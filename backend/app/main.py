@@ -21,6 +21,7 @@ from .crf import apply_section_values, empty_blocks, operation_date_from
 from .database import Base, SessionLocal, configure_database, engine, get_db
 from .deps import Actor, deny, get_current_user, get_session_user, require_permission
 from .models import AuditEvent, AuthSession, Patient, StoredFile, StoredFolder, User
+from .production import PRODUCTION, initialize_production, validate_production_settings
 from .rbac import (
     ASSIGNABLE_ROLES,
     ROLE_LABELS,
@@ -248,6 +249,8 @@ def ensure_user_status_column() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if PRODUCTION:
+        validate_production_settings()
     configure_database()
     Base.metadata.create_all(bind=engine)
     ensure_patient_editor_column()
@@ -258,7 +261,9 @@ async def lifespan(_app: FastAPI):
     ensure_user_status_column()
     db = SessionLocal()
     try:
-        if db.query(User).count() == 0:
+        if PRODUCTION:
+            initialize_production(db)
+        elif db.query(User).count() == 0:
             seed_database(db)
         else:
             add_test_pair_accounts(db)
@@ -315,7 +320,12 @@ def health():
     return {"ok": True, "db": "sqlite"}
 
 
-@app.get("/api/demo-users")
+def require_demo_mode() -> None:
+    if PRODUCTION:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+@app.get("/api/demo-users", dependencies=[Depends(require_demo_mode)], include_in_schema=not PRODUCTION)
 def demo_users():
     return [
         {
@@ -366,7 +376,7 @@ def get_file_index(actor: Actor = Depends(get_current_user), db: Session = Depen
     return {"files": [file_to_dict(item, people) for item in db.query(StoredFile).all()], "folders": sorted(known_folders(db))}
 
 
-@app.post("/api/reset-demo")
+@app.post("/api/reset-demo", dependencies=[Depends(require_demo_mode)], include_in_schema=not PRODUCTION)
 def reset_demo(actor: Actor = Depends(get_current_user), db: Session = Depends(get_db)):
     require_permission(db, actor, "users.manage")
     reset_database(db)
